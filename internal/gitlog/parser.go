@@ -5,6 +5,7 @@ package gitlog
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -65,8 +66,45 @@ const CommitMarker = "@@@COMMIT"
 
 const logFormat = "--format=" + CommitMarker + "%x1f%H%x1f%at%x1f%an%x1f%ae"
 
-// Load validates the repository at opts.Path and streams its history.
-func Load(opts Options) (History, error) {
+// gitCmd builds a git command bound to ctx with a locale-independent
+// environment, so stderr matching below does not depend on LANG/LC_ALL.
+func gitCmd(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANGUAGE=C")
+	return cmd
+}
+
+// resolveRepoName resolves the display name of the repository at path. Work trees use
+// the basename of the top-level directory; bare repositories use the basename
+// of the git directory with any ".git" suffix removed.
+func resolveRepoName(ctx context.Context, path string) (string, error) {
+	if out, err := gitCmd(ctx, "-C", path, "rev-parse", "--show-toplevel").Output(); err == nil {
+		return filepath.Base(strings.TrimSpace(string(out))), nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	out, err := gitCmd(ctx, "-C", path, "rev-parse", "--is-bare-repository", "--absolute-git-dir").Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("%s: %w", path, ErrNotRepo)
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 2 || f[0] != "true" {
+		return "", fmt.Errorf("%s: %w", path, ErrNotRepo)
+	}
+	name := strings.TrimSuffix(filepath.Base(f[1]), ".git")
+	if name == "" {
+		name = filepath.Base(f[1])
+	}
+	return name, nil
+}
+
+// Load validates the repository at opts.Path and streams its history. The git
+// subprocesses are bound to ctx: cancelling it kills a running `git log`.
+func Load(ctx context.Context, opts Options) (History, error) {
 	if opts.MaxFish <= 0 {
 		return History{}, fmt.Errorf("max fish must be positive (got %d)", opts.MaxFish)
 	}
@@ -85,24 +123,20 @@ func Load(opts Options) (History, error) {
 		return History{}, fmt.Errorf("%s: %w (not a directory)", path, ErrNotRepo)
 	}
 
-	var stderr bytes.Buffer
-	top := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
-	top.Stderr = &stderr
-	out, err := top.Output()
+	repoName, err := resolveRepoName(ctx, path)
 	if err != nil {
-		return History{}, fmt.Errorf("%s: %w", path, ErrNotRepo)
+		return History{}, err
 	}
-	repoName := filepath.Base(strings.TrimSpace(string(out)))
 
-	args := []string{"-C", path, "log", "--numstat", "--no-color", logFormat}
+	args := []string{"-C", path, "log", "--numstat", "--no-color", "--encoding=UTF-8", logFormat}
 	if opts.Since != "" {
 		args = append(args, "--since="+opts.Since)
 	}
 	if opts.Until != "" {
 		args = append(args, "--until="+opts.Until)
 	}
-	cmd := exec.Command("git", args...)
-	stderr.Reset()
+	cmd := gitCmd(ctx, args...)
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -114,10 +148,14 @@ func Load(opts Options) (History, error) {
 	s := NewSampler(opts.MaxFish)
 	perr := Parse(stdout, s.Add)
 	if perr != nil {
-		_, _ = io.Copy(io.Discard, stdout)
+		// Stop git instead of draining a potentially huge stream.
+		_ = cmd.Process.Kill()
 	}
 	werr := cmd.Wait()
-	if s.Total() == 0 {
+	if ctx.Err() != nil {
+		return History{}, ctx.Err()
+	}
+	if s.Total() == 0 && perr == nil {
 		msg := stderr.String()
 		if werr == nil || strings.Contains(msg, "does not have any commits") ||
 			strings.Contains(msg, "bad default revision") {
@@ -131,7 +169,11 @@ func Load(opts Options) (History, error) {
 		return History{}, fmt.Errorf("parsing git log: %w", perr)
 	}
 	if werr != nil {
-		return History{}, fmt.Errorf("git log failed: %s", strings.TrimSpace(stderr.String()))
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			return History{}, fmt.Errorf("git log failed: %w", werr)
+		}
+		return History{}, fmt.Errorf("git log failed: %s (%w)", msg, werr)
 	}
 	return s.Result(repoName), nil
 }

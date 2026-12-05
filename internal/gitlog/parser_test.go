@@ -1,6 +1,8 @@
 package gitlog
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -134,18 +136,18 @@ func runGit(t *testing.T, dir string, args ...string) {
 
 func TestLoadErrors(t *testing.T) {
 	gitAvailable(t)
-	if _, err := Load(Options{Path: t.TempDir(), MaxFish: 10}); err == nil {
+	if _, err := Load(context.Background(), Options{Path: t.TempDir(), MaxFish: 10}); err == nil {
 		t.Fatal("expected error for non-repo dir")
 	}
-	if _, err := Load(Options{Path: filepath.Join(t.TempDir(), "missing"), MaxFish: 10}); err == nil {
+	if _, err := Load(context.Background(), Options{Path: filepath.Join(t.TempDir(), "missing"), MaxFish: 10}); err == nil {
 		t.Fatal("expected error for missing dir")
 	}
 	empty := t.TempDir()
 	runGit(t, empty, "init", "-q")
-	if _, err := Load(Options{Path: empty, MaxFish: 10}); err == nil {
+	if _, err := Load(context.Background(), Options{Path: empty, MaxFish: 10}); err == nil {
 		t.Fatal("expected error for empty repo")
 	}
-	if _, err := Load(Options{Path: empty, MaxFish: 0}); err == nil {
+	if _, err := Load(context.Background(), Options{Path: empty, MaxFish: 0}); err == nil {
 		t.Fatal("expected error for max fish 0")
 	}
 }
@@ -165,7 +167,7 @@ func TestLoadRealRepo(t *testing.T) {
 		runGit(t, dir, "add", ".")
 		runGit(t, dir, "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "-m", "c", "--author", who)
 	}
-	h, err := Load(Options{Path: dir, MaxFish: 2})
+	h, err := Load(context.Background(), Options{Path: dir, MaxFish: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,5 +182,45 @@ func TestLoadRealRepo(t *testing.T) {
 	}
 	if h.RepoName != filepath.Base(dir) {
 		t.Fatalf("repo name %q", h.RepoName)
+	}
+}
+
+func TestLoadBareRepo(t *testing.T) {
+	gitAvailable(t)
+	src := t.TempDir()
+	runGit(t, src, "init", "-q")
+	for i := 0; i < 3; i++ {
+		if err := os.WriteFile(filepath.Join(src, "f.txt"), []byte(strings.Repeat("x\n", i+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, src, "add", ".")
+		runGit(t, src, "-c", "user.name=Ann", "-c", "user.email=ann@x.io", "commit", "-q", "-m", "c")
+	}
+	bare := filepath.Join(t.TempDir(), "proj.git")
+	runGit(t, src, "clone", "-q", "--bare", src, bare)
+	h, err := Load(context.Background(), Options{Path: bare, MaxFish: 10})
+	if err != nil {
+		t.Fatalf("bare repo: %v", err)
+	}
+	if h.RepoName != "proj" || h.TotalCommits != 3 {
+		t.Fatalf("bare repo: name %q total %d", h.RepoName, h.TotalCommits)
+	}
+	// An empty bare repo is still reported as empty, not as a non-repo.
+	emptyBare := filepath.Join(t.TempDir(), "empty.git")
+	runGit(t, src, "init", "-q", "--bare", emptyBare)
+	if _, err := Load(context.Background(), Options{Path: emptyBare, MaxFish: 10}); !errors.Is(err, ErrEmptyRepo) {
+		t.Fatalf("empty bare repo: got %v, want ErrEmptyRepo", err)
+	}
+}
+
+func TestLoadCancelled(t *testing.T) {
+	gitAvailable(t)
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q")
+	runGit(t, dir, "-c", "user.name=A", "-c", "user.email=a@x", "commit", "-q", "--allow-empty", "-m", "c")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Load(ctx, Options{Path: dir, MaxFish: 10}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }
