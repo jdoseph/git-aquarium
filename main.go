@@ -3,11 +3,15 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -31,6 +35,9 @@ type config struct {
 	path      string
 }
 
+// defaultMaxFish keeps a 100x30 tank legible; raise it for large terminals.
+const defaultMaxFish = 50
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -45,9 +52,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	hist, err := gitlog.Load(gitlog.Options{
+	// Cancel the history load (and kill its git child) on SIGINT/SIGTERM.
+	// The context only covers loading: once the TUI runs, Bubble Tea owns the
+	// terminal and handles ctrl+c itself.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	hist, err := gitlog.Load(ctx, gitlog.Options{
 		Path: cfg.path, Since: cfg.since, Until: cfg.until, MaxFish: cfg.maxFish,
 	})
+	interrupted := ctx.Err() != nil
+	stop()
+	if interrupted {
+		fmt.Fprintln(stderr, "git-aquarium: interrupted")
+		return 130
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "git-aquarium: %v\n", err)
 		return 1
@@ -98,13 +115,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 func parseFlags(args []string, stderr io.Writer) (config, error) {
 	var c config
 	fs := flag.NewFlagSet("git-aquarium", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: git-aquarium [flags] [path]\n\nA terminal fish tank built from a Git repository's commit history.\n\nFlags:\n")
-		fs.PrintDefaults()
-		fmt.Fprintf(stderr, "\nKeys: space pause, +/- speed, r restart, q quit\n")
-	}
-	fs.IntVar(&c.maxFish, "max-fish", 150, "maximum fish displayed; history is evenly sampled beyond this")
+	// Parse errors are reported once by run(); only -h/--help prints usage.
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	fs.IntVar(&c.maxFish, "max-fish", defaultMaxFish, "maximum fish displayed; history is evenly sampled beyond this")
 	fs.Int64Var(&c.seed, "seed", 0, "PRNG seed (0 = time-based)")
 	fs.StringVar(&c.since, "since", "", "passed to git log --since")
 	fs.StringVar(&c.until, "until", "", "passed to git log --until")
@@ -116,6 +130,12 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&c.height, "height", 30, "viewport height in --frames mode")
 	fs.StringVar(&c.colorMode, "color", "auto", "ANSI color in --frames mode: auto, always, never")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(stderr)
+			fmt.Fprintf(stderr, "Usage: git-aquarium [flags] [path]\n\nA terminal fish tank built from a Git repository's commit history.\n\nFlags:\n")
+			fs.PrintDefaults()
+			fmt.Fprintf(stderr, "\nKeys: space pause, +/- speed, r restart, q quit\n")
+		}
 		return c, err
 	}
 	switch fs.NArg() {
@@ -131,7 +151,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 		return c, fmt.Errorf("--max-fish must be positive (got %d)", c.maxFish)
 	case c.fps < 1 || c.fps > 60:
 		return c, fmt.Errorf("--fps must be between 1 and 60 (got %d)", c.fps)
-	case c.speed < tank.MinSpeed || c.speed > tank.MaxSpeed:
+	case math.IsNaN(c.speed) || c.speed < tank.MinSpeed || c.speed > tank.MaxSpeed:
 		return c, fmt.Errorf("--speed must be between %g and %g (got %g)", tank.MinSpeed, tank.MaxSpeed, c.speed)
 	case c.frames < 0:
 		return c, fmt.Errorf("--frames must not be negative (got %d)", c.frames)

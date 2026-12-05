@@ -11,7 +11,7 @@ import (
 func TestFlagValidation(t *testing.T) {
 	bad := [][]string{
 		{"--max-fish", "0"}, {"--max-fish", "-3"}, {"--fps", "0"}, {"--fps", "61"},
-		{"--speed", "0"}, {"--speed", "9"}, {"--frames", "-1"}, {"--width", "0"},
+		{"--speed", "0"}, {"--speed", "9"}, {"--speed", "NaN"}, {"--frames", "-1"}, {"--width", "0"},
 		{"--color", "sometimes"}, {"a", "b"}, {"--bogus"},
 	}
 	for _, args := range bad {
@@ -42,5 +42,29 @@ func TestNonRepoAndEmptyRepo(t *testing.T) {
 	errb.Reset()
 	if code := run([]string{"--frames", "1", dir}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "no commits") {
 		t.Errorf("empty repo: exit %d stderr %q", code, errb.String())
+	}
+}
+
+func TestDefaultMaxFish(t *testing.T) {
+	c, err := parseFlags(nil, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.maxFish != 50 {
+		t.Fatalf("default --max-fish = %d, want 50", c.maxFish)
+	}
+	var errb bytes.Buffer
+	if code := run([]string{"-h"}, &bytes.Buffer{}, &errb); code != 0 || !strings.Contains(errb.String(), "(default 50)") {
+		t.Fatalf("-h: exit %d, usage %q", code, errb.String())
+	}
+}
+
+func TestFlagErrorPrintedOnce(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"--bogus"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if n := strings.Count(errb.String(), "-bogus"); n != 1 || strings.Contains(errb.String(), "Usage") {
+		t.Fatalf("error should be printed exactly once without usage, got %q", errb.String())
 	}
 }
