@@ -304,3 +304,46 @@ func TestEmptyHistoryDoesNotPanic(t *testing.T) {
 		t.Fatal("expected 0/0 in HUD")
 	}
 }
+
+// Both facings must occupy the same columns, otherwise a fish visibly jumps
+// sideways every time it turns.
+func TestSpriteFacingsShareBounds(t *testing.T) {
+	bounds := func(lines []string) (lo, hi int) {
+		lo = 1 << 30
+		for _, l := range lines {
+			if strings.TrimSpace(l) == "" {
+				continue
+			}
+			lo = min(lo, len(l)-len(strings.TrimLeft(l, " ")))
+			hi = max(hi, len(strings.TrimRight(l, " ")))
+		}
+		return lo, hi
+	}
+	for sp := SpeciesID(0); sp < NumSpecies; sp++ {
+		for sz := SizeClass(0); sz < NumSizes; sz++ {
+			w, _ := SpriteSize(sp, sz)
+			rl, rh := bounds(Sprite(sp, sz, FacingRight))
+			ll, lh := bounds(Sprite(sp, sz, FacingLeft))
+			if rl != 0 || ll != 0 || rh != w || lh != w {
+				t.Errorf("%s/%s: right cols [%d,%d) left cols [%d,%d), want [0,%d)", sp, sz, rl, rh, ll, lh, w)
+			}
+		}
+	}
+}
+
+func TestHUDSingularCommitAndQuitHint(t *testing.T) {
+	h := testHistory(1)
+	h.TotalCommits = 1
+	tk := New(h, Options{Width: 100, Height: 30, Seed: 1, Replay: false, Speed: 1})
+	out := tk.Render(false)
+	if !strings.Contains(out, "(1 commit)") {
+		t.Errorf("expected singular \"(1 commit)\" in HUD")
+	}
+	for _, w := range []int{40, 60, 100} {
+		tk := New(testHistory(5), Options{Width: w, Height: 20, Seed: 1, Replay: false, Speed: 1})
+		lines := strings.Split(tk.Render(false), "\n")
+		if !strings.Contains(lines[len(lines)-1], "q:quit") {
+			t.Errorf("width %d: bottom HUD lost q:quit: %q", w, lines[len(lines)-1])
+		}
+	}
+}

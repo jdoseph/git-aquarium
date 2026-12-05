@@ -191,10 +191,34 @@ func pad(lines []string, width int) []string {
 
 var sprites [NumSpecies][NumSizes]SpriteSet
 
+// stripCommonIndent removes the leading spaces shared by every row, so both
+// facings span exactly the same columns and a fish does not jump on turning.
+func stripCommonIndent(lines []string) []string {
+	indent := -1
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if n := len(l) - len(strings.TrimLeft(l, " ")); indent < 0 || n < indent {
+			indent = n
+		}
+	}
+	if indent <= 0 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if len(l) >= indent {
+			out[i] = l[indent:]
+		}
+	}
+	return out
+}
+
 func init() {
 	for sp := 0; sp < NumSpecies; sp++ {
 		for sz := 0; sz < NumSizes; sz++ {
-			raw := strings.Split(strings.Trim(rightArt[sp][sz], "\n"), "\n")
+			raw := stripCommonIndent(strings.Split(strings.Trim(rightArt[sp][sz], "\n"), "\n"))
 			w := 0
 			for _, l := range raw {
 				if len(l) > w {
@@ -236,16 +260,16 @@ var rightArt = [NumSpecies][NumSizes]string{
 >=( ||| o>
    '\|/`,
 		`
-        /|
- \\  ,-' |'.
-  >>(  | |  o>
- //  '-.\|,'`,
+       /|
+\\  ,-' | '.
+ >>(  | |   o>
+//  '-.\|  ,'`,
 		`
-            /|
-  \\\   ,-' |\'.
-   >>>=(  | | |   o>
-  ///   '-. |/ ,'
-            \|`,
+          /|
+\\\   ,-' |\ '.
+ >>>=(  | | |     o>
+///   '-. |/  ,'
+          \|`,
 	},
 	Puffer: {
 		`

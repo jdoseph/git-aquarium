@@ -379,7 +379,11 @@ func (t *Tank) drawTopHUD(g *Grid) {
 
 	count := fmt.Sprintf("  %d/%d", t.Hatched, len(t.History.Sampled))
 	x = g.Text(x, 0, count, style{FG: hudFG, BG: hudBG, Bold: true}, limit)
-	x = g.Text(x, 0, fmt.Sprintf(" (%s commits)", commas(t.History.TotalCommits)), style{FG: hudDim, BG: hudBG}, limit)
+	noun := "commits"
+	if t.History.TotalCommits == 1 {
+		noun = "commit"
+	}
+	x = g.Text(x, 0, fmt.Sprintf(" (%s %s)", commas(t.History.TotalCommits), noun), style{FG: hudDim, BG: hudBG}, limit)
 
 	// Latest hatchling, if it fits.
 	if ok {
@@ -421,9 +425,13 @@ func (t *Tank) drawBottomHUD(g *Grid) {
 		}
 		return n
 	}
-	// Drop hints from the right until authors get a reasonable share.
-	for len(hints) > 0 && hintsW(hints) > W/2 {
-		hints = hints[:len(hints)-1]
+	// Drop hints until authors get a reasonable share, keeping q:quit (the
+	// last hint) for as long as possible.
+	for len(hints) > 1 && hintsW(hints) > W/2 {
+		hints = append(hints[:len(hints)-2], hints[len(hints)-1])
+	}
+	if hintsW(hints) > W/2 {
+		hints = nil
 	}
 	hx := W - hintsW(hints)
 	x := hx
